@@ -1,6 +1,6 @@
 # REST Service Comparator
 
-Full specification: [SPEC_v0.10.md](SPEC_v0.10.md).
+Full specification: [SPEC_v0.11.md](SPEC_v0.11.md).
 
 Spring Boot 3.5 / Java 17 app that calls two versions of a REST service with the same relative paths and reports semantic JSON differences.
 
@@ -23,11 +23,11 @@ Credentials are never logged and never written to saved files. If a variable is 
 mvn clean verify
 export CLIENT_ID=... CLIENT_SECRET=...
 mvn spring-boot:run
-# or: java -jar target/rest-service-comparator-0.10.1.jar
+# or: java -jar target/rest-service-comparator-0.11.0.jar
 ```
 
 ## Code layout
-`controller` (HTTP API) → `service` (use cases, saved files) → `client` (calls to the services) / `comparator` (JSON comparison) → `config` → `model` (records and enums). Details in [SPEC_v0.10.md](SPEC_v0.10.md), section 9.
+`controller` (HTTP API) → `service` (use cases, saved files) → `client` (calls to the services) / `comparator` (JSON comparison) → `config` → `model` (records and enums). Details in [SPEC_v0.11.md](SPEC_v0.11.md), section 9.
 
 ## Configuration (`src/main/resources/application.yml`)
 - `source_service.base-url`, `target_service.base-url` (required)
@@ -39,6 +39,7 @@ mvn spring-boot:run
 - `comparison.null-matching`: default null matching, `STRICT` (default) or `LENIENT`
 - `comparison.ignore-paths`: JSON paths to skip, e.g. `$.generatedAt`, `$.items[*].id` (`*` matches any single property or index)
 - `comparison.array-order`: `UNORDERED` (default, order of array elements does not matter) or `ORDERED` (by position); default of the `orderStrict` query parameter
+- `comparison.ignore-duplicates`: `false` (default) or `true`; default of the `ignoreDuplicates` query parameter (see "Duplicates in arrays")
 - `comparison.id-properties`: candidate id properties used to pair array elements when order does not matter (default `id, uuid, guid, key, code, sku`). For each array the first candidate that is present as a scalar, with a unique value, in every element of both arrays is used; if none qualifies, elements are paired by equality. Paired elements are compared field by field.
 - `comparison.unordered-arrays`: list of `{path, key}`; arrays at `path` are always compared regardless of order (even with `orderStrict=true`), paired by `key` when given, otherwise as above. Unpaired elements are reported at their own index (source index for `MISSING_IN_TARGET`, target index for `MISSING_IN_SOURCE`).
 
@@ -66,6 +67,9 @@ curl -X POST localhost:8080/compare/custom -H 'content-type: application/json' -
   "targetHeaders": {"X-Api-Key": "<key>"} }'
 ```
 `POST /compare` accepts the same two fields in an optional body. Fixed headers can be set with `source_service.headers` / `target_service.headers`. Request headers win over configured ones with the same name. Header values are never logged, saved or returned.
+
+## Duplicates in arrays
+By default every element is compared as written, so `["a","a","b"]` against `["a","b"]` reports one missing element. With `ignoreDuplicates=true` (query parameter of every endpoint, `comparison.ignore-duplicates` for the default, or the *Duplicates in arrays* select under *Options* in the viewer) identical elements of one array count once and those two arrays are equal. Identical means the same JSON value: property order and number format do not matter, the type does (`1` is not `"1"`), and two objects that only share an id are not duplicates. The first occurrence is kept, positions in the report are still those of the real documents, and the result of each path says how many elements were ignored on each side (`sourceDuplicatesIgnored`, `targetDuplicatesIgnored`), because ignoring duplicates can hide a real problem. Removing duplicates first also makes repeated ids usable for pairing the remaining elements.
 
 ## Reading a difference
 Each difference has the exact `jsonPath` and, when an array is on the way, a `location` that names the elements by id (`$.orders[id=7].lines[code=X].qty`) or, without id, by index and main fields (`$.rows[3: name=bob, age=3]`). `null` against any other value is a `VALUE_MISMATCH` (never a type mismatch). Objects in arrays without an id are matched with their most similar counterpart (at least 50% of their values in common), so the report names the property that differs, e.g. `$.rows[0: name=bob, city=Paris, age=3].age`. With `["a","b","c"]` vs `["a","b","e"]`, order-insensitive comparison reports `c` as having no match in target and `e` as having no match in source.

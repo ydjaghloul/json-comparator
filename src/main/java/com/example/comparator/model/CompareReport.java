@@ -6,7 +6,7 @@ import java.util.List;
 public record CompareReport(Summary summary, List<PathResult> results) {
 
     public record Summary(int total, int identical, int different, int errors, TypeMatching typeMatching,
-            NullMatching nullMatching, boolean orderStrict) {
+            NullMatching nullMatching, boolean orderStrict, boolean ignoreDuplicates) {
     }
 
     /** {@code options} must be resolved (no null field): the report states the options actually used. */
@@ -22,7 +22,8 @@ public record CompareReport(Summary summary, List<PathResult> results) {
             }
         }
         return new CompareReport(new Summary(results.size(), identical, different, errors,
-                options.typeMatching(), options.nullMatching(), Boolean.TRUE.equals(options.orderStrict())),
+                options.typeMatching(), options.nullMatching(), Boolean.TRUE.equals(options.orderStrict()),
+                Boolean.TRUE.equals(options.ignoreDuplicates())),
                 List.copyOf(results));
     }
 }

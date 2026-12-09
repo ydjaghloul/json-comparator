@@ -639,4 +639,119 @@ class JsonComparatorTest {
                     .containsOnlyNulls();
         }
     }
+
+    @Nested
+    class DuplicatesInArrays {
+
+        private final JsonComparator comparator = new JsonComparator(new Comparison(null, null, null, null, null));
+        private static final CompareOptions IGNORE = new CompareOptions(null, null, null, null, true);
+
+        private List<Difference> run(String source, String target, CompareOptions options) {
+            return comparator.compare(json(source), json(target), options);
+        }
+
+        @Test
+        void duplicatesAreComparedAsWrittenByDefault() {
+            assertThat(run("['a','a','b']", "['a','b']", null)).extracting(Difference::type)
+                    .containsExactly(DifferenceType.MISSING_IN_TARGET);
+        }
+
+        @Test
+        void identicalElementsCountOnceWhenIgnoringDuplicates() {
+            assertThat(run("['a','a','b']", "['a','b']", IGNORE)).isEmpty();
+            assertThat(run("['a','b']", "['b','b','a','a']", IGNORE)).isEmpty();
+            assertThat(run("['a','a','b']", "['a','c']", IGNORE)).extracting(Difference::type)
+                    .containsExactlyInAnyOrder(DifferenceType.MISSING_IN_TARGET, DifferenceType.MISSING_IN_SOURCE);
+        }
+
+        @Test
+        void objectsAreDuplicatesWhateverThePropertyOrderAndNumberFormat() {
+            assertThat(run("[{'id':1,'v':'x'},{'v':'x','id':1.0}]", "[{'id':1,'v':'x'}]", IGNORE)).isEmpty();
+        }
+
+        @Test
+        void typesAreKept() {
+            assertThat(run("[1,'1']", "[1]", IGNORE)).extracting(Difference::type)
+                    .containsExactly(DifferenceType.MISSING_IN_TARGET);
+        }
+
+        @Test
+        void elementsThatOnlyLookAlikeAreNotDuplicates() {
+            assertThat(run("[{'id':1,'v':'x'},{'id':1,'v':'y'}]", "[{'id':1,'v':'x'}]", IGNORE))
+                    .extracting(Difference::type).containsExactly(DifferenceType.MISSING_IN_TARGET);
+        }
+
+        @Test
+        void worksWhenOrderIsStrictAndKeepsTheFirstOccurrence() {
+            CompareOptions strict = new CompareOptions(null, null, true, null, true);
+
+            assertThat(run("[2,1,2,1]", "[2,1]", strict)).isEmpty();
+            assertThat(run("[2,1,2]", "[1,2]", strict)).as("the first occurrence decides the order").hasSize(2);
+        }
+
+        @Test
+        void nestedArraysAreDeduplicatedToo() {
+            assertThat(run("{'a':{'b':[1,1,2]}}", "{'a':{'b':[2,1,1,1]}}", IGNORE)).isEmpty();
+        }
+
+        @Test
+        void nestedArraysCountInAnyOrderUnlessTheOrderIsStrict() {
+            assertThat(run("[[1,2],[2,1]]", "[[1,2]]", IGNORE)).isEmpty();
+            assertThat(run("[[1,2],[2,1]]", "[[1,2]]", new CompareOptions(null, null, true, null, true))).isNotEmpty();
+        }
+
+        @Test
+        void reportedPositionsStayTheRealOnesOfEachDocument() {
+            List<Difference> differences = run("{'items':[{'id':1,'q':1},{'id':1,'q':1},{'id':2,'q':2}]}",
+                    "{'items':[{'id':2,'q':9},{'id':1,'q':1}]}", IGNORE);
+
+            assertThat(differences).singleElement().satisfies(d -> {
+                assertThat(d.jsonPath()).isEqualTo("$.items[2].q");
+                assertThat(d.targetPath()).isEqualTo("$.items[0].q");
+                assertThat(d.location()).isEqualTo("$.items[id=2].q");
+            });
+        }
+
+        @Test
+        void repeatedIdsBecomeUsableOnceTheDuplicatesAreGone() {
+            // without the option "id" is repeated, so it cannot pair the elements and nothing names the property
+            assertThat(run("[{'id':1,'v':'x'},{'id':1,'v':'x'},{'id':2,'v':'y'}]", "[{'id':1,'v':'x'},{'id':2,'v':'z'}]", null))
+                    .extracting(Difference::type).doesNotContain(DifferenceType.VALUE_MISMATCH);
+
+            assertThat(run("[{'id':1,'v':'x'},{'id':1,'v':'x'},{'id':2,'v':'y'}]", "[{'id':1,'v':'x'},{'id':2,'v':'z'}]", IGNORE))
+                    .singleElement().satisfies(d -> {
+                        assertThat(d.type()).isEqualTo(DifferenceType.VALUE_MISMATCH);
+                        assertThat(d.jsonPath()).isEqualTo("$[2].v");
+                    });
+        }
+
+        @Test
+        void ignoredDuplicatesAreCountedPerDocument() {
+            var outcome = comparator.compareDetailed(json("{'a':[1,1,1],'b':{'c':[2,2]}}"), json("{'a':[1],'b':{'c':[2]}}"), IGNORE);
+
+            assertThat(outcome.differences()).isEmpty();
+            assertThat(outcome.sourceDuplicatesIgnored()).isEqualTo(3);
+            assertThat(outcome.targetDuplicatesIgnored()).isZero();
+            assertThat(comparator.compareDetailed(json("[1,1]"), json("[1,1]"), null).sourceDuplicatesIgnored())
+                    .as("nothing is counted when the option is off").isZero();
+        }
+
+        @Test
+        void ignoredPathsAreNotCounted() {
+            JsonComparator withIgnore = new JsonComparator(new Comparison(null, null, List.of("$.meta"), null, null));
+
+            assertThat(withIgnore.compareDetailed(json("{'meta':[1,1],'t':[1,1]}"), json("{'meta':[],'t':[1]}"), IGNORE)
+                    .sourceDuplicatesIgnored()).isEqualTo(1);
+        }
+
+        @Test
+        void theDefaultComesFromTheConfiguration() {
+            JsonComparator configured = new JsonComparator(
+                    new Comparison(null, null, null, null, null, null, true));
+
+            assertThat(configured.compare(json("['a','a']"), json("['a']"))).isEmpty();
+            assertThat(configured.compare(json("['a','a']"), json("['a']"), new CompareOptions(null, null, null, null, false)))
+                    .as("a request can switch it off again").hasSize(1);
+        }
+    }
 }

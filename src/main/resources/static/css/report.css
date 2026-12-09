@@ -414,3 +414,5 @@ td.timecell { white-space: nowrap; font-variant-numeric: tabular-nums; color: va
 .blocked-notice { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 130; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   max-width: min(92vw, 760px); padding: 12px 14px; border-radius: 14px; background: var(--panel); border: 1px solid var(--warn); box-shadow: var(--shadow); }
 a.btn { text-decoration: none; }
+
+.form-grid { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }

@@ -13,7 +13,7 @@
     report: null, name: '', docs: {}, status: 'ALL', query: '', types: {}, theme: null,
     startTab: 'services', stash: null, running: null,
     form: { source: '', target: '', paths: [''], sh: [], th: [], showValues: false },
-    opts: { type: '', nul: '', order: '', ids: '' },
+    opts: { type: '', nul: '', order: '', ids: '', dup: '' },
     json: { name: '', source: '', target: '' }
   };
   var token = 0;
@@ -280,7 +280,9 @@
           mismatches ? heroTypes : null)),
       h('div', { class: 'opts' },
         opt('typeMatching', s.typeMatching), opt('nullMatching', s.nullMatching),
-        s.orderStrict === undefined ? null : opt('orderStrict', String(s.orderStrict)))));
+        s.orderStrict === undefined ? null : opt('orderStrict', String(s.orderStrict)),
+        s.ignoreDuplicates === undefined ? null : opt('ignoreDuplicates', String(s.ignoreDuplicates))),
+      duplicatesTotal()));
 
     main.appendChild(h('div', { class: 'tiles' },
       tile(total, 'Paths', ''), tile(counts.IDENTICAL, 'Identical', 'ok'), tile(counts.DIFFERENT, 'Different', 'warn'), tile(counts.ERROR, 'Errors', 'bad')));
@@ -362,6 +364,14 @@
         h('thead', null, h('tr', null, h('th', { text: 'Status' }), h('th', { text: 'Path' }), h('th', { text: 'Differences' }), h('th', { text: 'Details' }), h('th', { text: 'Time src → tgt' }), h('th', { text: '' }))), body)
         : h('div', { class: 'empty', text: 'No path matches the filter.' })));
   }
+  /** Under the options of the overview: how many duplicate array elements were ignored, when any. */
+  function duplicatesTotal() {
+    var src = 0, tgt = 0, paths = 0;
+    state.report.results.forEach(function (r) { var a = r.sourceDuplicatesIgnored || 0, b = r.targetDuplicatesIgnored || 0; src += a; tgt += b; if (a || b) paths++; });
+    if (!src && !tgt) return null;
+    return h('div', { class: 'banner info', style: 'margin-top:4px' }, h('b', { text: 'Duplicates ignored' }),
+      h('span', { text: plural(src + tgt, 'duplicate array element') + ' counted once (source ' + src + ', target ' + tgt + ') in ' + plural(paths, 'path') + '. Identical elements of one array are counted once because the option is on.' }));
+  }
   function perfTile(label, value, sub, cls) { return h('div', { class: 'perf-tile ' + cls }, h('div', { class: 'l', text: label }), h('div', { class: 'n', text: value }), h('div', { class: 'sub', text: sub, title: sub })); }
   function opt(name, value) { return value === undefined ? null : h('span', { class: 'opt' }, h('b', { text: name }), String(value)); }
   function tile(n, label, cls) { return h('div', { class: 'tile ' + cls }, h('div', { class: 'n', text: String(n) }), h('div', { class: 'l', text: label })); }
@@ -434,6 +444,12 @@
   function copyText(text) {
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(function () { toast('Copied'); }, function () { toast('Copy failed'); });
   }
+  function duplicatesNote(r) {
+    var a = r.sourceDuplicatesIgnored || 0, b = r.targetDuplicatesIgnored || 0;
+    if (!a && !b) return null;
+    return h('div', { class: 'banner info', style: 'margin-top:10px' }, h('b', { text: 'Duplicates ignored' }),
+      h('span', { text: 'Identical elements of one array were counted once: ' + [a ? plural(a, 'element') + ' in the source' : null, b ? plural(b, 'element') + ' in the target' : null].filter(Boolean).join(', ') + '. Positions in the differences are those of the real documents.' }));
+  }
   function speedLine(r) {
     var ratio = hasTimes(r) ? ratioText(r.sourceDurationMs, r.targetDurationMs) : null;
     if (!ratio) return null;
@@ -468,6 +484,7 @@
           h('a', { class: 'btn small', href: i > 0 ? '#/p/' + (i - 1) : null, 'aria-disabled': i === 0 ? 'true' : null, text: '← Prev' }),
           h('a', { class: 'btn small', href: i < total - 1 ? '#/p/' + (i + 1) : null, 'aria-disabled': i === total - 1 ? 'true' : null, text: 'Next →' }))),
       h('div', { class: 'sub', style: 'margin-top:6px', text: r.status === 'ERROR' ? '' : (r.summary || '') }),
+      duplicatesNote(r),
       h('div', { class: 'sources' }, sourceLine(i, 'source'), sourceLine(i, 'target'), speedLine(r),
         h('div', { class: 'row' }, bothLink(i, 'btn primary small', '↗ Open source and target in two tabs'))),
       r.status === 'ERROR' ? h('div', { class: 'banner err', style: 'margin-top:10px' }, h('b', { text: 'Comparison failed' }), h('span', { text: r.summary || 'unknown error' })) : null,
@@ -794,6 +811,7 @@
     if (o.type) q.push('typeMatching=' + o.type);
     if (o.nul) q.push('nullMatching=' + o.nul);
     if (o.order) q.push('orderStrict=' + o.order);
+    if (o.dup) q.push('ignoreDuplicates=' + o.dup);
     if (o.ids.trim()) q.push('idProperties=' + encodeURIComponent(o.ids.trim()));
     return q.length ? '?' + q.join('&') : '';
   }
@@ -837,6 +855,7 @@
         sel('Type matching', 'type', [['', 'Default'], ['STRICT', 'Strict'], ['LENIENT', 'Lenient ("11" = 11)']]),
         sel('Null matching', 'nul', [['', 'Default'], ['STRICT', 'Strict'], ['LENIENT', 'Lenient (null = absent)']]),
         sel('Array order', 'order', [['', 'Default'], ['false', 'Order does not matter'], ['true', 'Order is strict']]),
+        sel('Duplicates in arrays', 'dup', [['', 'Default'], ['false', 'Keep (compare as written)'], ['true', 'Ignore (count once)']]),
         h('div', { class: 'field' }, h('label', { for: idPrefix + 'ids', text: 'Id properties' }), ids)));
   }
   function runBar(label, onRun) {

@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
 /**
  * Binds the root-level application configuration ({@code source_service}, {@code target_service},
@@ -29,7 +30,7 @@ public record ComparatorProperties(
         }
         paths = paths == null ? List.of() : List.copyOf(paths);
         output = output == null ? new Output(null) : output;
-        comparison = comparison == null ? new Comparison(null, null, null, null, null, null) : comparison;
+        comparison = comparison == null ? new Comparison(null, null, null, null, null, null, false) : comparison;
     }
 
     /**
@@ -81,16 +82,22 @@ public record ComparatorProperties(
             List<String> ignorePaths,
             ArrayOrder arrayOrder,
             List<UnorderedArray> unorderedArrays,
-            List<String> idProperties) {
+            List<String> idProperties,
+            boolean ignoreDuplicates) {
 
         /** Candidate id properties proposed when none are configured. */
         public static final List<String> DEFAULT_ID_PROPERTIES = List.of("id", "uuid", "guid", "key", "code", "sku");
 
         public Comparison(TypeMatching typeMatching, NullMatching nullMatching, List<String> ignorePaths,
                 ArrayOrder arrayOrder, List<UnorderedArray> unorderedArrays) {
-            this(typeMatching, nullMatching, ignorePaths, arrayOrder, unorderedArrays, null);
+            this(typeMatching, nullMatching, ignorePaths, arrayOrder, unorderedArrays, null, false);
         }
 
+        /**
+         * The canonical constructor is the one Spring binds {@code comparison.*} with; without this annotation the
+         * extra constructor above makes Spring ignore the whole {@code comparison} section.
+         */
+        @ConstructorBinding
         public Comparison {
             typeMatching = typeMatching == null ? TypeMatching.STRICT : typeMatching;
             nullMatching = nullMatching == null ? NullMatching.STRICT : nullMatching;

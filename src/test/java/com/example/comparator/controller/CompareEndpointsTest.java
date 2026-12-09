@@ -108,7 +108,7 @@ class CompareEndpointsTest {
             JsonNode report = call("/compare", null, status().isOk());
 
             assertThat(report.at("/summary")).isEqualTo(json(
-                    "{\"total\":5,\"identical\":1,\"different\":2,\"errors\":2,\"typeMatching\":\"STRICT\",\"nullMatching\":\"STRICT\",\"orderStrict\":false}"));
+                    "{\"total\":5,\"identical\":1,\"different\":2,\"errors\":2,\"typeMatching\":\"STRICT\",\"nullMatching\":\"STRICT\",\"orderStrict\":false,\"ignoreDuplicates\":false}"));
 
             JsonNode identical = result(report, "/products/1001");
             assertThat(identical.get("status").asText()).isEqualTo("IDENTICAL");
@@ -297,7 +297,7 @@ class CompareEndpointsTest {
 
             assertThat(report).isEqualTo(json("""
                     {"summary":{"total":1,"identical":1,"different":0,"errors":0,
-                                "typeMatching":"STRICT","nullMatching":"STRICT","orderStrict":false},
+                                "typeMatching":"STRICT","nullMatching":"STRICT","orderStrict":false,"ignoreDuplicates":false},
                      "results":[{"path":"orders.source.json","status":"IDENTICAL","summary":"identical"}]}"""));
         }
 
@@ -370,7 +370,7 @@ class CompareEndpointsTest {
                     status().isOk());
 
             assertThat(report).isEqualTo(json("""
-                    {"summary":{"total":1,"identical":1,"different":0,"errors":0,"typeMatching":"STRICT","nullMatching":"STRICT","orderStrict":false},
+                    {"summary":{"total":1,"identical":1,"different":0,"errors":0,"typeMatching":"STRICT","nullMatching":"STRICT","orderStrict":false,"ignoreDuplicates":false},
                      "results":[{"path":"inline","status":"IDENTICAL","summary":"identical"}]}"""));
         }
 
@@ -381,7 +381,7 @@ class CompareEndpointsTest {
                     status().isOk());
 
             assertThat(report).isEqualTo(json("""
-                    {"summary":{"total":1,"identical":0,"different":1,"errors":0,"typeMatching":"STRICT","nullMatching":"STRICT","orderStrict":false},
+                    {"summary":{"total":1,"identical":0,"different":1,"errors":0,"typeMatching":"STRICT","nullMatching":"STRICT","orderStrict":false,"ignoreDuplicates":false},
                      "results":[{"path":"my check","status":"DIFFERENT","summary":"1 difference",
                        "differenceCount":1,"byType":{"VALUE_MISMATCH":1},
                        "differences":[{"jsonPath":"$.total","type":"VALUE_MISMATCH","source":100,"target":105,
@@ -429,7 +429,7 @@ class CompareEndpointsTest {
                     SERVICES.baseUrl() + "/target", "/customers/42/orders", "/customers/43/orders"), status().isOk());
 
             assertThat(report.at("/summary")).isEqualTo(json(
-                    "{\"total\":2,\"identical\":0,\"different\":1,\"errors\":1,\"typeMatching\":\"STRICT\",\"nullMatching\":\"STRICT\",\"orderStrict\":false}"));
+                    "{\"total\":2,\"identical\":0,\"different\":1,\"errors\":1,\"typeMatching\":\"STRICT\",\"nullMatching\":\"STRICT\",\"orderStrict\":false,\"ignoreDuplicates\":false}"));
             JsonNode different = result(report, "/customers/42/orders");
             assertThat(different.get("differences")).extracting(d -> d.get("jsonPath").asText())
                     .containsExactly("$.total", "$.items[1].discount");
@@ -634,6 +634,34 @@ class CompareEndpointsTest {
                     .at("/results/0/status").asText()).isEqualTo("IDENTICAL");
             assertThat(call("/compare?typeMatching=LENIENT", null, status().isOk())
                     .at("/summary/typeMatching").asText()).isEqualTo("LENIENT");
+        }
+
+        @Test
+        void ignoreDuplicatesParameter() throws Exception {
+            String body = "{\"source\":{\"t\":[\"a\",\"a\",\"b\"],\"n\":{\"x\":[1,1]}},\"target\":{\"t\":[\"a\",\"b\"],\"n\":{\"x\":[1]}}}";
+
+            JsonNode kept = call("/compare/json", body, status().isOk());
+            assertThat(kept.at("/summary/ignoreDuplicates").asBoolean()).isFalse();
+            assertThat(kept.at("/results/0/status").asText()).isEqualTo("DIFFERENT");
+            assertThat(kept.at("/results/0").has("sourceDuplicatesIgnored")).isFalse();
+
+            JsonNode ignored = call("/compare/json?ignoreDuplicates=true", body, status().isOk());
+            assertThat(ignored.at("/summary/ignoreDuplicates").asBoolean()).isTrue();
+            assertThat(ignored.at("/results/0/status").asText()).isEqualTo("IDENTICAL");
+            assertThat(ignored.at("/results/0/sourceDuplicatesIgnored").asInt()).isEqualTo(2);
+            assertThat(ignored.at("/results/0").has("targetDuplicatesIgnored")).isFalse();
+
+            assertThat(call("/compare/json?ignoreDuplicates=maybe", body, status().isBadRequest())).isNotNull();
+        }
+
+        @Test
+        void ignoreDuplicatesAlsoAppliesToUploadedFiles() throws Exception {
+            JsonNode report = upload("?ignoreDuplicates=true", file("sourceFile", "s.json", "{\"t\":[1,1,2]}"),
+                    file("targetFile", "t.json", "{\"t\":[2,1]}"), status().isOk());
+
+            assertThat(report.at("/summary/ignoreDuplicates").asBoolean()).isTrue();
+            assertThat(report.at("/results/0/status").asText()).isEqualTo("IDENTICAL");
+            assertThat(report.at("/results/0/sourceDuplicatesIgnored").asInt()).isEqualTo(1);
         }
 
         @Test
