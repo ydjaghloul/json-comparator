@@ -1,11 +1,14 @@
 package com.example.comparator.comparator;
 
 import com.example.comparator.model.CompareOptions;
+import com.example.comparator.model.CompareOutcome;
 import com.example.comparator.model.Difference;
 import com.example.comparator.model.NullMatching;
 import com.example.comparator.model.TypeMatching;
 import java.math.BigDecimal;
 import java.util.ArrayDeque;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
@@ -21,6 +24,8 @@ import com.example.comparator.config.ComparatorProperties.ArrayOrder;
 import com.example.comparator.config.ComparatorProperties.Comparison;
 import com.example.comparator.config.ComparatorProperties.UnorderedArray;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.JsonNodeType;
 
 /**
@@ -51,7 +56,7 @@ public class JsonComparator {
 
     public JsonComparator(Comparison settings) {
         this.defaults = new CompareOptions(settings.typeMatching(), settings.nullMatching(),
-                settings.arrayOrder() == ArrayOrder.ORDERED, settings.idProperties());
+                settings.arrayOrder() == ArrayOrder.ORDERED, settings.idProperties(), settings.ignoreDuplicates());
         this.ignorePatterns = settings.ignorePaths().stream().map(JsonPath::parse).toList();
         this.defaultArrayOrder = settings.arrayOrder();
         this.arrayRules = settings.unorderedArrays().stream().map(ArrayRule::of).toList();
@@ -78,13 +83,25 @@ public class JsonComparator {
 
     /** Compares with the given options; unset options use the configured defaults. */
     public List<Difference> compare(JsonNode source, JsonNode target, CompareOptions options) {
+        return compareDetailed(source, target, options).differences();
+    }
+
+    /**
+     * Same as {@link #compare(JsonNode, JsonNode, CompareOptions)}, and tells how many duplicate array elements were
+     * ignored in each document when {@code ignoreDuplicates} is on.
+     */
+    public CompareOutcome compareDetailed(JsonNode source, JsonNode target, CompareOptions options) {
         CompareOptions resolved = options == null ? defaults : options.withDefaults(defaults);
         Mode mode = new Mode(resolved.typeMatching() == TypeMatching.LENIENT,
                 resolved.nullMatching() == NullMatching.LENIENT, Boolean.TRUE.equals(resolved.orderStrict()),
-                resolved.idProperties());
+                resolved.idProperties(), Boolean.TRUE.equals(resolved.ignoreDuplicates()));
         List<Difference> differences = new ArrayList<>();
         compare(Cursor.ROOT, source, target, mode, differences);
-        return differences;
+        if (!mode.ignoreDuplicates()) {
+            return new CompareOutcome(differences, 0, 0);
+        }
+        return new CompareOutcome(differences, countDuplicates(JsonPath.ROOT, source, mode),
+                countDuplicates(JsonPath.ROOT, target, mode));
     }
 
     private void compare(Cursor at, JsonNode source, JsonNode target, Mode mode, List<Difference> out) {
@@ -166,20 +183,26 @@ public class JsonComparator {
 
     private void compareArrays(Cursor at, JsonNode source, JsonNode target, Mode mode, List<Difference> out) {
         ArrayRule rule = arrayRule(at.path());
+        // ignoreDuplicates: identical elements of one array count once (the first one is kept); the positions that
+        // are reported stay the real ones in each document
+        Elements s = Elements.of(source, mode), t = Elements.of(target, mode);
         // Strict order = position by position, except for paths explicitly configured as unordered
         if (rule == null && mode.orderStrict()) {
-            int size = Math.max(source.size(), target.size());
+            int size = Math.max(s.size(), t.size());
             for (int i = 0; i < size; i++) {
-                JsonNode element = i < source.size() ? source.get(i) : target.get(i);
-                compare(at.element(i, i, element, null, mode), source.get(i), target.get(i), mode, out);
+                JsonNode element = i < s.size() ? s.get(i) : t.get(i);
+                int sourceIndex = i < s.size() ? s.index(i) : t.index(i);
+                int targetIndex = i < t.size() ? t.index(i) : s.index(i);
+                compare(at.element(sourceIndex, targetIndex, element, null, mode),
+                        i < s.size() ? s.get(i) : null, i < t.size() ? t.get(i) : null, mode, out);
             }
         }
         else {
             String key = rule == null ? null : rule.key();
             if (key == null) {
-                key = detectIdProperty(source, target, mode);
+                key = detectIdProperty(s.array(), t.array(), mode);
             }
-            compareUnordered(at, source, target, key, mode, out);
+            compareUnordered(at, s, t, key, mode, out);
         }
     }
 
@@ -189,8 +212,10 @@ public class JsonComparator {
      * elements are {@code MISSING_IN_TARGET} at their source index, unpaired target elements
      * {@code MISSING_IN_SOURCE} at their target index. Every element is identified by its id in the location.
      */
-    private void compareUnordered(Cursor at, JsonNode source, JsonNode target, String key, Mode mode,
+    private void compareUnordered(Cursor at, Elements sourceElements, Elements targetElements, String key, Mode mode,
             List<Difference> out) {
+        JsonNode source = sourceElements.array();
+        JsonNode target = targetElements.array();
         int sourceSize = source.size();
         int targetSize = target.size();
         boolean[] sourcePaired = new boolean[sourceSize];
@@ -211,7 +236,8 @@ public class JsonComparator {
                     int j = candidates.poll();
                     sourcePaired[i] = true;
                     targetPaired[j] = true;
-                    compare(at.element(i, j, source.get(i), key, mode), source.get(i), target.get(j), mode, out);
+                    compare(at.element(sourceElements.index(i), targetElements.index(j), source.get(i), key, mode), source.get(i),
+                            target.get(j), mode, out);
                 }
             }
         }
@@ -222,7 +248,8 @@ public class JsonComparator {
             }
             for (int j = 0; j < targetSize; j++) {
                 if (!targetPaired[j]
-                        && equivalent(at.element(i, j, source.get(i), key, mode), source.get(i), target.get(j), mode)) {
+                        && equivalent(at.element(sourceElements.index(i), targetElements.index(j), source.get(i), key, mode),
+                                source.get(i), target.get(j), mode)) {
                     sourcePaired[i] = true;
                     targetPaired[j] = true;
                     break;
@@ -231,17 +258,19 @@ public class JsonComparator {
         }
 
         if (key == null) {
-            pairBySimilarity(at, source, target, sourcePaired, targetPaired, mode, out);
+            pairBySimilarity(at, sourceElements, targetElements, sourcePaired, targetPaired, mode, out);
         }
 
         for (int i = 0; i < sourceSize; i++) {
             if (!sourcePaired[i]) {
-                compare(at.element(i, i, source.get(i), key, mode), source.get(i), null, mode, out);
+                compare(at.element(sourceElements.index(i), sourceElements.index(i), source.get(i), key, mode), source.get(i), null,
+                        mode, out);
             }
         }
         for (int j = 0; j < targetSize; j++) {
             if (!targetPaired[j]) {
-                compare(at.element(j, j, target.get(j), key, mode), null, target.get(j), mode, out);
+                compare(at.element(targetElements.index(j), targetElements.index(j), target.get(j), key, mode), null,
+                        target.get(j), mode, out);
             }
         }
     }
@@ -253,8 +282,10 @@ public class JsonComparator {
      * ties are broken on the content of the two objects, never on their side, so swapping source and target
      * pairs the same objects.
      */
-    private void pairBySimilarity(Cursor at, JsonNode source, JsonNode target, boolean[] sourcePaired,
+    private void pairBySimilarity(Cursor at, Elements sourceElements, Elements targetElements, boolean[] sourcePaired,
             boolean[] targetPaired, Mode mode, List<Difference> out) {
+        JsonNode source = sourceElements.array();
+        JsonNode target = targetElements.array();
         record Candidate(double score, String tie, int i, int j) {
         }
         Map<Integer, Set<String>> sourceLeaves = new HashMap<>();
@@ -287,7 +318,8 @@ public class JsonComparator {
             }
             sourcePaired[candidate.i()] = true;
             targetPaired[candidate.j()] = true;
-            compare(at.element(candidate.i(), candidate.j(), source.get(candidate.i()), null, mode),
+            compare(at.element(sourceElements.index(candidate.i()), targetElements.index(candidate.j()),
+                    source.get(candidate.i()), null, mode),
                     source.get(candidate.i()),
                     target.get(candidate.j()), mode, out);
         }
@@ -517,7 +549,114 @@ public class JsonComparator {
 
     /** Resolved options of one comparison. */
     private record Mode(boolean lenientTypes, boolean lenientNulls, boolean orderStrict,
-            List<String> idProperties) {
+            List<String> idProperties, boolean ignoreDuplicates) {
+    }
+
+    /**
+     * The elements of an array as they take part in the comparison: all of them, or without the duplicates, with
+     * the position each one has in the real document.
+     */
+    private record Elements(JsonNode array, int[] positions) {
+
+        static Elements of(JsonNode array, Mode mode) {
+            int n = array.size();
+            int[] positions = new int[n];
+            if (!mode.ignoreDuplicates() || n < 2) {
+                for (int i = 0; i < n; i++) {
+                    positions[i] = i;
+                }
+                return new Elements(array, positions);
+            }
+            Set<String> seen = new HashSet<>();
+            ArrayNode distinct = JsonNodeFactory.instance.arrayNode(n);
+            int kept = 0;
+            for (int i = 0; i < n; i++) {
+                if (seen.add(canonical(array.get(i), mode))) {
+                    positions[kept++] = i;
+                    distinct.add(array.get(i));
+                }
+            }
+            return kept == n ? new Elements(array, positions) : new Elements(distinct, Arrays.copyOf(positions, kept));
+        }
+
+        int size() {
+            return array.size();
+        }
+
+        JsonNode get(int i) {
+            return array.get(i);
+        }
+
+        /** Position of the i-th element in the real array. */
+        int index(int i) {
+            return positions[i];
+        }
+    }
+
+    /**
+     * Canonical text of a value, equal for values that are the same JSON value: property order, number formatting
+     * (1 and 1.0) and, unless the order is strict, the order of nested arrays do not matter. Type is kept (1 and
+     * "1" differ), whatever the type matching.
+     */
+    private static String canonical(JsonNode node, Mode mode) {
+        StringBuilder out = new StringBuilder();
+        appendCanonical(node, mode, out);
+        return out.toString();
+    }
+
+    private static void appendCanonical(JsonNode node, Mode mode, StringBuilder out) {
+        if (node.isObject()) {
+            List<String> names = new ArrayList<>();
+            node.fieldNames().forEachRemaining(names::add);
+            Collections.sort(names);
+            out.append('{');
+            for (String name : names) {
+                out.append(JsonNodeFactory.instance.textNode(name)).append(':');
+                appendCanonical(node.get(name), mode, out);
+                out.append(',');
+            }
+            out.append('}');
+        }
+        else if (node.isArray()) {
+            List<String> parts = new ArrayList<>();
+            for (JsonNode element : node) {
+                parts.add(canonical(element, mode));
+            }
+            if (!mode.orderStrict()) {
+                Collections.sort(parts);
+            }
+            out.append('[').append(String.join(",", parts)).append(']');
+        }
+        else if (node.isNumber()) {
+            BigDecimal number = node.decimalValue();
+            out.append("n:").append(number.signum() == 0 ? "0" : number.stripTrailingZeros().toPlainString());
+        }
+        else {
+            out.append(node.getNodeType() == JsonNodeType.STRING ? "s:" : "").append(node);
+        }
+    }
+
+    /** Number of elements that are repeats of an earlier element of the same array, in every array of the document. */
+    private int countDuplicates(JsonPath path, JsonNode node, Mode mode) {
+        if (isIgnored(path)) {
+            return 0;
+        }
+        int count = 0;
+        if (node.isObject()) {
+            Iterator<String> names = node.fieldNames();
+            while (names.hasNext()) {
+                String name = names.next();
+                count += countDuplicates(path.field(name), node.get(name), mode);
+            }
+        }
+        else if (node.isArray()) {
+            Elements elements = Elements.of(node, mode);
+            count += node.size() - elements.size();
+            for (int i = 0; i < elements.size(); i++) {
+                count += countDuplicates(path.index(elements.index(i)), elements.get(i), mode);
+            }
+        }
+        return count;
     }
 
     private record ArrayRule(JsonPath pattern, String key) {

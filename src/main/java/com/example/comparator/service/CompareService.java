@@ -4,6 +4,7 @@ import com.example.comparator.client.RestClientFactory;
 import com.example.comparator.comparator.JsonComparator;
 import com.example.comparator.config.ComparatorProperties;
 import com.example.comparator.model.CompareOptions;
+import com.example.comparator.model.CompareOutcome;
 import com.example.comparator.model.CompareReport;
 import com.example.comparator.model.Difference;
 import com.example.comparator.model.PathResult;
@@ -147,8 +148,10 @@ public class CompareService {
                 if (source.status() != target.status()) {
                     differences.add(Difference.statusMismatch(source.status(), target.status()));
                 }
-                differences.addAll(comparator.compare(source.json(), target.json(), options));
-                result = PathResult.compared(path, differences, sourceFile, targetFile);
+                CompareOutcome outcome = comparator.compareDetailed(source.json(), target.json(), options);
+                differences.addAll(outcome.differences());
+                result = PathResult.compared(path, differences, sourceFile, targetFile)
+                        .withDuplicatesIgnored(outcome.sourceDuplicatesIgnored(), outcome.targetDuplicatesIgnored());
             }
             result = result.withUrls(sourceUrl, targetUrl).withDurations(source.durationMillis(), target.durationMillis());
             // The report is saved with its own location, so the file says where its siblings are
@@ -191,21 +194,25 @@ public class CompareService {
         }
         PathResult result = sourceError != null || targetError != null
                 ? PathResult.error(sourceName, joinErrors(sourceError, targetError), null, null)
-                : PathResult.compared(sourceName, comparator.compare(source, target, resolved), null, null);
+                : compared(sourceName, comparator.compareDetailed(source, target, resolved));
         return CompareReport.of(List.of(result), resolved);
     }
 
     /** Compares two JSON documents given inline. Nothing is called and nothing is saved. */
     public CompareReport compareJson(String name, JsonNode source, JsonNode target, CompareOptions options) {
         CompareOptions resolved = resolve(options);
-        return CompareReport.of(
-                List.of(PathResult.compared(name, comparator.compare(source, target, resolved), null, null)), resolved);
+        return CompareReport.of(List.of(compared(name, comparator.compareDetailed(source, target, resolved))), resolved);
     }
 
     /**
      * One GET. The duration is the time to extract the JSON: from sending the request to having the body read and
      * parsed (connection, waiting for the service and transfer included). A failed call is timed until it failed.
      */
+    private static PathResult compared(String name, CompareOutcome outcome) {
+        return PathResult.compared(name, outcome.differences(), null, null)
+                .withDuplicatesIgnored(outcome.sourceDuplicatesIgnored(), outcome.targetDuplicatesIgnored());
+    }
+
     private Response fetch(RestClient client, String service, String path) {
         long start = System.nanoTime();
         Response response;

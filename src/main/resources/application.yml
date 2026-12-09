@@ -57,6 +57,9 @@ comparison:
   # Candidate id properties, in priority order, used to pair array elements when order does not matter.
   # The first one present with a unique scalar value in every element of both arrays is used;
   # otherwise elements are paired by equality. Default shown.
+  # Default of the ignoreDuplicates parameter: true = identical elements of one array count once ([a, a, b] equals [a, b]),
+  # false = elements are compared as written
+  ignore-duplicates: false
   id-properties: [id, uuid, guid, key, code, sku]
   # Arrays always compared regardless of element order (even with orderStrict=true), with an explicit key field
   unordered-arrays: []

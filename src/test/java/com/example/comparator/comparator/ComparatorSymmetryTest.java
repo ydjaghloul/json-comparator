@@ -57,7 +57,9 @@ class ComparatorSymmetryTest {
         List<CompareOptions> variants = List.of(new CompareOptions(null, null),
                 new CompareOptions(TypeMatching.LENIENT, NullMatching.LENIENT),
                 new CompareOptions(null, null, true, null),
-                new CompareOptions(null, null, null, List.of("code", "id")));
+                new CompareOptions(null, null, null, List.of("code", "id")),
+                new CompareOptions(null, null, null, null, true),
+                new CompareOptions(TypeMatching.LENIENT, null, true, null, true));
         for (int i = 0; i < 3000; i++) {
             JsonNode a = randomArray(random);
             JsonNode b = random.nextInt(4) == 0 ? mutate(a, random) : randomArray(random);
